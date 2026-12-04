@@ -1,6 +1,6 @@
 # coding: utf-8
 # $priority: 1
-# Mineda Common v1.464 Nov. 24th 2026
+# Mineda Common v1.47 Dec. 4th 2026
 #   Force on-grid v0.1 July 39th 2022 copy right S. Moriyama (Anagix Corp.)
 #   LVS preprocessor(get_reference) v0.87 Sep. 26th, 2026 copyright by S. Moriyama (Anagix Corporation)
 #   * ConvertPCells and PCellDefaults moved from MinedaPCell v0.4 Nov. 22nd 2022
@@ -11,7 +11,7 @@
 #   MinedaInput v0.51 Aug. 31st, 2026 S. Moriyama
 #   MinedaPCellCommon v0.421 Nov. 17th, 2026 S. Moriyama
 #   Create Backannotation data v0.171 May 14th 2023 S. Moriyama
-#   MinedaAutoplace v0.48 Nov. 27th 2026 S. Moriyama
+#   MinedaAutoplace v0.49 Dec. 4th 2026 S. Moriyama
 #   ChangePCellParameters v0.1 July 29th 2023 S. Moriyama
 #   MinedaBridge v0.1 Sep. 17 2023 S. Moriyama
 #   MinedaUtility v0.1 Aug. 8, 2025 S. Moriyama
@@ -772,7 +772,7 @@ module MinedaCommon
     def find_prefix device_class_name
       prefix = nil
       case device_class_name
-      when 'RBA::DeviceClassResistor', 'RBA::DeviceClassResistorWithBulk'
+      when 'RBA::DeviceClasstResistor', 'RBA::DeviceClassResistorWithBulk'
         prefix = 'R'
       when 'RBA::DeviceClassCapacitor', 'RBA::DeviceClassCapacitorWithBulk'
         prefix = 'C'
@@ -1939,7 +1939,7 @@ class MinedaLVS
       raise 'Please save the layout first' if cv.nil? || cv.filename.nil? || cv.filename == ''
       top_cell = cv.cell.name
       cell = cv.cell
-      netlist = QFileDialog::getOpenFileName(mw, 'Netlist file', File.dirname(cv.filename), 'netlist(*.net *.cir *.spc *.spice *.spi *.sp *.cdl)')
+      netlist = QFileDialog::getOpenFileName(mw, 'Netlist file', File.dirname(cv.filename), 'netlist(*.net *.cir *.spc *.spice *.spi *.sp *.cdl *.sub)')
     else
       #CUI mode
       puts "CUI mode"
@@ -2449,14 +2449,20 @@ class MinedaAutoPlace
     elsif File.extname(file).downcase == '.kicad_sch' # LTspice
       require 'sxp'
       eescm = SXP.read(File.read(file).encode('UTF-8'))
+      # 1. ファイル冒頭のルートUUIDと、プロジェクト名（ファイル名ベース）を取得
+      root_uuid_blk = eescm[1..-1].find { |blk| blk.is_a?(Array) && blk[0] == :uuid }
+      root_uuid = root_uuid_blk ? root_uuid_blk[1] : nil
+      target_path = root_uuid ? "/#{root_uuid}" : nil
+      proj_name = File.basename(file, '.*') # 例: "inverter"
+
       elements = []
-      eescm[1..-1].each{|blk|
-        next unless blk[0] == :symbol
-        @component = {:type => 'Lib'}
+      eescm[1..-1].each { |blk|
+        next unless blk.is_a?(Array) && blk[0] == :symbol
+        @component = { :type => 'Lib' }
         inst = {}
-        blk[1..-1].each{|item|
-          #@component[:lib_path] = blk[1][1]
-          #@component[:label_pos] # to be filled
+        
+        blk[1..-1].each { |item|
+          next unless item.is_a?(Array)
           case item[0]
           when :lib_id
             item[1] =~ /\S+:(\S+)/
@@ -2466,33 +2472,55 @@ class MinedaAutoPlace
             @component[:y] = q2c(e2q(item[2].to_i))
             inst['rotation'] = item[3]
           when :mirror
-            inst['mirror'] = item[1] # item[3]
+            inst['mirror'] = item[1]
           when :property
-            inst[item[1]] = item[2] # item[1] == 'Reference'
+            inst[item[1]] = item[2] # フォールバック用の Reference もここで一旦入る
           when :pin
             inst[:pin] ||= {}
-            inst[item[1]] = item[2][1] # item[1] == '1'
+            inst[item[1]] = item[2][1]
           when :instances
+            # 2. instances ブロック内の (project ... (path ... (reference "M2"))) を探索
+            matched_refs = []
+            item[1..-1].each do |proj_blk|
+              next unless proj_blk.is_a?(Array) && proj_blk[0] == :project
+              p_name = proj_blk[1]
+              proj_blk[2..-1].each do |path_blk|
+                next unless path_blk.is_a?(Array) && path_blk[0] == :path
+                p_str = path_blk[1]
+                ref_blk = path_blk[2..-1].find { |b| b.is_a?(Array) && b[0] == :reference }
+                matched_refs << { project: p_name, path: p_str, ref: ref_blk[1] } if ref_blk
+              end
+            end
+
+            if target_path && !matched_refs.empty?
+              # 優先順位1: プロジェクト名 と ルートUUIDパス が完全一致するもの
+              exact = matched_refs.find { |m| m[:project] == proj_name && m[:path] == target_path }
+              # 優先順位2: スタンドアローン時など、ルートUUIDパス のみが一致するもの
+              path_only = matched_refs.find { |m| m[:path] == target_path }
+
+              best_match = exact || path_only
+              inst['InstanceRef'] = best_match[:ref] if best_match
+            end
           end
         }
+
         @component[:symattr] ||= {}
-        @component[:symattr]['InstName'] = inst['Reference']
-        @component[:symattr]['Prefix'] = inst['Description']        
+        @component[:symattr]['InstName'] = inst['InstanceRef'] || inst['Reference']
+        @component[:symattr]['Prefix'] = inst['Description']
         if inst['mirror'] == :x || inst['mirror'].nil?
           @component[:rotation] = 'R' + (inst['rotation'] || '').to_s
         else # :y
           @component[:rotation] = 'M' + (inst['rotation'] || '').to_s
         end
-        #@components << @component if @component
-                            # MPL01A l=1u w=10.2u m=5
+
         inst['Sim.Params'] =~ /^\S+ +[lL]=(\S+)[uU][mM]* +[wW]=(\S+)[uU][mM]* +[mM]=(\S+)/ ||
         inst['Sim.Params'] =~ /^\S+ +[lL]=(\S+)[uU][mM]* +[wW]=(\S+)[uU][mM]*/
-        l=$1.to_f
-        w=$2.to_f
-        m=($3 || 1).to_i # note: nil.to_i => 0
+        l = $1.to_f
+        w = $2.to_f
+        m = ($3 || 1).to_i
         elements << [@component[:name], @component[:symattr]['InstName'],
-                  l, w, m ? m.to_i : 1, @component[:x], @component[:y], 
-                  @component[:rotation], xmax, ymax, inst['Sim.Pins']]
+                     l, w, m ? m.to_i : 1, @component[:x], @component[:y],
+                     @component[:rotation], xmax, ymax, inst['Sim.Pins']]
       }
       elements
     else
