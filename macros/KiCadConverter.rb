@@ -532,9 +532,11 @@ EOF
             puts "@sch_to_dev_map[#{kicad_cell_name}]=#{@sch_to_dev_map[kicad_cell_name]}"
             if @sch_to_dev_map[cell.name] == {}
               cross_ref = @lvs_data.xref
-              cross_ref.each_subcircuit_pair(@sch_to_circuit[cell.name]){|sc|
-                puts [sc.first.circuit_ref.name, sc.second.name].inspect
-                if sc.first.circuit_ref.name == kicad_cell_name
+             # cross_ref.each_subcircuit_pair(@sch_to_circuit[cell.name]){|sc|
+              cross_ref.each_circuit_pair{|sc|
+                next if sc.second.nil?
+                puts [sc.first.name, sc.second.name].inspect
+                if sc.first.name == kicad_cell_name
                   if $x_list && $x_list[sc.second.name.to_i - 1]
                     name = $x_list[sc.second.name.to_i - 1]
                   else
@@ -611,6 +613,386 @@ EOF
     end
 
     def extract_cell_pins cell
+      if @lvs_data
+        get_cell_pins_from_reference_terminals cell
+      else
+        extract_cell_pins_having_vias cell
+      end
+    end
+=begin
+# old coPilot    
+  def get_cell_pins_from_reference_terminals(cell)
+    ext_cell_pins = []
+    #
+    # レイヤ取得
+    #
+    cnt_li = @layers['CNT']
+    cnt_region = RBA::Region::new(
+      cell.begin_shapes_rec(cnt_li)
+    )
+    #
+    # Match回路取得
+    #
+    cp = nil
+    @lvs_data.xref.each_circuit_pair do |c|
+      next unless c.status.to_s == "Match"
+      cp = c
+      break
+    end
+    raise "No matched circuit pair found" if cp.nil?
+    #
+    # 重複防止
+    #
+    placed = {}
+    @lvs_data.xref.each_net_pair(cp) do |np|
+      next unless np.status.to_s == "Match"
+      next if np.first.nil?
+      next if np.second.nil?
+      layout_net = np.first
+      ref_name   = np.second.expanded_name
+      next if placed[ref_name]
+      #
+      # terminal毎に調査
+      #
+      layout_net.each_terminal do |term|
+        terminal_region = RBA::Region::new
+        @lvs_data.shapes_of_terminal(term).each do |_layer, region|
+          terminal_region += region
+        end
+        #
+        # terminal領域内のCNT抽出
+        #
+        pin_cnts = cnt_region & terminal_region
+        next if pin_cnts.is_empty?
+        #
+        # 最大CNT採用
+        #
+        best_box  = nil
+        best_area = -1
+        pin_cnts.each do |poly|
+          box  = poly.bbox
+          area = box.width * box.height
+          if area > best_area
+            best_area = area
+            best_box  = box
+          end
+        end
+        next unless best_box
+        cx = best_box.center.x
+        cy = best_box.center.y
+        size = [
+          best_box.width,
+          best_box.height
+        ].max
+        ext_cell_pins << [
+          ref_name,
+          cx,
+          cy,
+          size
+        ]
+        puts "#{ref_name} => CNT @ #{cx},#{cy}"
+        placed[ref_name] = true
+        break
+      end
+    end
+    puts "ext_cell_pins = #{ext_cell_pins}"
+    ext_cell_pins
+  end
+=end
+=begin
+# by ChatGPT
+def get_cell_pins_from_reference_terminals(cell)
+
+  layout = cell.layout
+
+  # ============================================================
+  # 1. 使用レイヤの定義
+  # ============================================================
+
+  layer_ids = {
+    :CNT   => @layers['CNT'],
+    :ML1   => @layers['F.Cu'],
+    :VIA1  => @layers['VIA1'],
+    :ML2   => @layers['B.Cu'],
+    :Parea => @layers['Parea'],
+    :Narea => @layers['Narea']
+  }
+
+  # 抽出結果
+  ext_cell_pins = []
+  # ネット名の重複処理防止
+  placed = {}
+  # CNTの重複登録防止
+  seen_pins = {}
+  # ============================================================
+  # 2. Terminalから指定レイヤのRegionを取得
+  # ============================================================
+  region_from_terminal = lambda do |regions, layer_id|
+    pair = regions.find do |layer, _region|
+      layer == layer_id
+    end
+
+    if pair
+      pair[1]
+    else
+      RBA::Region.new
+    end
+  end
+  # ============================================================
+  # 3. Cell全体のレイヤRegionを取得
+  # ============================================================
+  cell_layer_region = lambda do |layer_id|
+    RBA::Region.new(
+      cell.begin_shapes_rec(layer_id)
+    )
+  end
+  # ============================================================
+  # 4. BOXとRegionの重なり判定
+  # ============================================================
+  box_overlaps_region = lambda do |box, region|
+    box_region = RBA::Region.new(box)
+    !(box_region & region).is_empty?
+  end
+  # ============================================================
+  # 5. BOXがRegionに完全に含まれるか判定
+  # ============================================================
+  box_inside_region = lambda do |box, region|
+    box_region = RBA::Region.new(box)
+    (box_region - region).is_empty?
+  end
+  # ============================================================
+  # 6. Narea / Pareaを取得
+  # ============================================================
+  narea_region = cell_layer_region.call(layer_ids[:Narea])
+  parea_region = cell_layer_region.call(layer_ids[:Parea])
+  # ============================================================
+  # 7. 最初のMatch回路を取得
+  # ============================================================
+  cp = nil
+  @lvs_data.xref.each_circuit_pair do |c|
+    next unless c.status.to_s == "Match"
+    cp = c
+    break
+  end
+  raise "No matched circuit pair found" if cp.nil?
+  # ============================================================
+  # 8. Layout Net -> Reference Net
+  # ============================================================
+  @lvs_data.xref.each_net_pair(cp) do |np|
+    next unless np.status.to_s == "Match"
+    next if np.first.nil?
+    next if np.second.nil?
+    layout_net = np.first
+    ref_name = np.second.expanded_name
+    puts ""
+    puts "========================================"
+    puts "#{ref_name} found!"
+    puts "========================================"
+    # 同じネット名を処理済みならスキップ
+    next if placed[ref_name]
+    found_for_net = false
+    # ==========================================================
+    # 9. Netに属する全Terminalを調査
+    # ==========================================================
+    layout_net.each_terminal do |term|
+      # Terminalに属するレイヤごとのRegion
+      regions = @lvs_data.shapes_of_terminal(term)
+      # --------------------------------------------------------
+      # 各レイヤのRegionを取得
+      # --------------------------------------------------------
+      cnt_region = region_from_terminal.call(regions, layer_ids[:CNT])
+      ml1_region = region_from_terminal.call(regions, layer_ids[:ML1])
+      via1_region = region_from_terminal.call(regions,layer_ids[:VIA1])
+      ml2_region = region_from_terminal.call(regions,layer_ids[:ML2])
+      # CNTが存在しなければ次のTerminalへ
+      next if cnt_region.is_empty?
+      # ML1が存在しなければ次のTerminalへ
+      next if ml1_region.is_empty?
+      puts "  CNT count = #{cnt_region.count}"
+      # ========================================================
+      # 10. CNTをすべて調査
+      # ========================================================
+      cnt_region.each do |polygon|
+        # CNTのBOX
+        box = polygon.bbox
+        # ------------------------------------------------------
+        # CNTとML1の接続確認
+        # ------------------------------------------------------
+        has_ml1 = box_overlaps_region.call(box, ml1_region)
+        next unless has_ml1
+        # ------------------------------------------------------
+        # VIA1 / ML2の接続情報
+        # ------------------------------------------------------
+        has_via1 = box_overlaps_region.call(box, via1_region)
+        has_ml2 = box_overlaps_region.call(box, ml2_region)
+        # ------------------------------------------------------
+        # 端子種類による分類
+        # ------------------------------------------------------
+        if ref_name =~ /VDD/i
+          # VDD:
+          # Nareaに完全に含まれるCNTだけを採用
+          next unless box_inside_region.call(
+            box,
+            narea_region
+          )
+          puts "  VDD CNT detected"
+        elsif ref_name =~ /VSS/i
+          # VSS:
+          # Pareaに完全に含まれるCNTだけを採用
+          next unless box_inside_region.call(
+            box,
+            parea_region
+          )
+          puts "  VSS CNT detected"
+        end
+
+        # ------------------------------------------------------
+        # CNTの中心座標
+        # ------------------------------------------------------
+        center = box.center
+        x = center.x
+        y = center.y
+        # 従来仕様に合わせて幅を保存
+        size = box.width
+        # ------------------------------------------------------
+        # 同じネット、同じ座標の重複登録防止
+        # ------------------------------------------------------
+        pin = [
+          ref_name,
+          x,
+          y,
+          size
+        ]
+        next if seen_pins[pin]
+        # ------------------------------------------------------
+        # 抽出結果に追加
+        # ------------------------------------------------------
+        ext_cell_pins << pin
+        seen_pins[pin] = true
+        found_for_net = true
+        # ------------------------------------------------------
+        # ログ出力
+        # ------------------------------------------------------
+        puts "  CNT BOX = #{box}"
+        puts "  #{ref_name} at @#{[x, y]}"
+        puts "  ML1  = #{has_ml1}"
+        puts "  VIA1 = #{has_via1}"
+        puts "  ML2  = #{has_ml2}"
+      end
+    end
+    # ==========================================================
+    # 11. 全Terminalの処理が終わってから登録済みにする
+    # ==========================================================
+    placed[ref_name] = true if found_for_net
+  end
+  # ============================================================
+  # 12. 最終結果
+  # ============================================================
+  puts ""
+  puts "========================================"
+  puts "Final ext_cell_pins"
+  puts "========================================"
+  ext_cell_pins.each do |pin|
+    puts pin.inspect
+  end
+  puts ""
+  puts "Total pins = #{ext_cell_pins.size}"
+  puts "ext_cell_pins = #{ext_cell_pins}"
+  ext_cell_pins
+end
+=end
+#=begin
+# gemini
+def get_cell_pins_from_reference_terminals(cell)
+  layout = cell.layout
+
+  # レイヤインデックス取得（必要に応じて変更）
+  l_cnt   = @layers['CNT']   # CNT
+  l_parea = @layers['Parea']  # Parea (VSS)
+  l_narea = @layers['Narea']  # Narea (VDD)
+  # l_ml1   = layout.layer(8, 0)   # ML1（必要応じて併用）
+  # l_via1  = layout.layer(9, 0)   # VIA1
+  # l_ml2   = layout.layer(10, 0)  # ML2
+
+  # サブセル階層も含めてリージョン化（セル直下のみなら cell.shapes(...) に変更可）
+  cnt_all   = RBA::Region.new(cell.begin_shapes_rec(l_cnt))
+  parea_all = RBA::Region.new(cell.begin_shapes_rec(l_parea))
+  narea_all = RBA::Region.new(cell.begin_shapes_rec(l_narea))
+
+  # VDD / VSS 用の CNT 候補（Narea / Parea に囲まれた＝内包される CNT）
+  vdd_cnt_candidates = cnt_all.inside(narea_all)
+  vss_cnt_candidates = cnt_all.inside(parea_all)
+
+  ext_cell_pins = []
+  placed = {}
+
+  # 最初の Match 回路を取得
+  cp = nil
+  @lvs_data.xref.each_circuit_pair do |c|
+    if c.status.to_s == "Match"
+      cp = c
+      break
+    end
+  end
+  raise "No matched circuit pair found" if cp.nil?
+
+  # Layout Net -> Reference Net
+  @lvs_data.xref.each_net_pair(cp) do |np|
+    next unless np.status.to_s == "Match"
+    next if np.first.nil? || np.second.nil?
+
+    layout_net = np.first
+    ref_name   = np.second.expanded_name
+    next if placed[ref_name]
+
+    # 端子ごとの CNT 候補を収集
+    target_cnt_region = RBA::Region.new
+
+    layout_net.each_terminal do |term|
+      term_shapes = @lvs_data.shapes_of_terminal(term)
+      next if term_shapes.nil?
+
+      # shapes_of_terminal の戻り値形式に対応
+      regions = term_shapes.is_a?(RBA::Region) ? [term_shapes] : term_shapes.values
+
+      regions.each do |term_reg|
+        next if term_reg.nil? || term_reg.is_empty?
+
+        case ref_name
+        when "VDD"
+          # Narea 内の CNT のうち、VDD 端子領域と重なるもの
+          target_cnt_region |= vdd_cnt_candidates.interacting(term_reg)
+        when "VSS"
+          # Parea 内の CNT のうち、VSS 端子領域と重なるもの
+          target_cnt_region |= vss_cnt_candidates.interacting(term_reg)
+        else
+          # D などの一般入出力端子：端子領域に含まれる/重なる CNT BOX を抽出
+          # ※ ML1/VIA1/ML2 との接続をさらに絞りたい場合はここで interacting を追加可能
+          target_cnt_region |= cnt_all.interacting(term_reg)
+        end
+      end
+    end
+
+    # 抽出した CNT BOX から座標を決定（複数ある場合は先頭または代表を選択）
+    if !target_cnt_region.is_empty?
+      # 安定化のため座標順（Y→X）にソートして先頭を採用
+      polys = target_cnt_region.each.to_a.sort_by { |p| [p.bbox.bottom, p.bbox.left] }
+      box = polys.first.bbox
+      center = box.center
+
+      puts "#{ref_name} found! CNT box at @#{[center.x, center.y]} (#{box.width}x#{box.height})"
+      ext_cell_pins << [ref_name, center.x, center.y, box.width]
+      placed[ref_name] = true
+    else
+      puts "WARN: No CNT found for #{ref_name}"
+    end
+  end
+
+  puts "ext_cell_pins = #{ext_cell_pins}"
+  ext_cell_pins
+end
+#=end   
+    def extract_cell_pins_having_vias cell
       text_layer = @layers['TEXT']
       box_layer = @layers['Via']
       square_boxes = []
@@ -1381,6 +1763,10 @@ EOF
       layers["B.Cu"] = layout.layer(mpc.get_layer_index('ML2', false), 0)
       layers["Via"]  = layout.layer(mpc.get_layer_index('VIA1', false), 0)
       layers["TEXT"] = layout.layer(mpc.get_layer_index('TEXT', false), 0)
+      layers["CNT"] = layout.layer(mpc.get_layer_index('CNT', false), 0)
+      layers["DIFF"] = layout.layer(mpc.get_layer_index('DIFF', false), 0)
+      layers["Parea"] = layout.layer(mpc.get_layer_index('Parea', false), 0)
+      layers["Narea"] = layout.layer(mpc.get_layer_index('Narea', false), 0)
     rescue => e
       puts "Layer setup error: #{e.message}"
       exit
