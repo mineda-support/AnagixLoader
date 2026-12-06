@@ -1,5 +1,5 @@
 # coding: cp932
-# MinedaPCell v1.20, Nov. 16th, 2026 copy right S. Moriyama (Anagix Corporation)
+# MinedaPCell v1.21, Dec. 5th, 2026 copy right S. Moriyama (Anagix Corporation)
 module MinedaPCell
   version = 1.20
   include MinedaPCellCommonModule
@@ -463,7 +463,7 @@ module MinedaPCell
                 @kicad && via1_to_kicad_TH(1, Box.new(vs).move(x, y2-vs/2 + (defined?(wide_metal) &&wide_metal ? u1/2 : 0)))
               end
             else
-              if with_via && with_sdcont
+              if !no_finger_conn && with_via && with_sdcont
                 insert_cell indices[:via], x, y 
                 @kicad && via1_to_kicad_TH(1, Box.new(vs).move(x, y))
               end
@@ -883,7 +883,7 @@ class MinedaPch_SOI < MinedaPch
               @kicad && via1_to_kicad_TH(1, Box.new(vs).move(x, y1+vs/2 - (defined?(wide_metal) &&wide_metal ? u1/2 : 0)))
             end
           else
-            if with_via && with_sdcont
+            if !no_finger_conn && with_via && with_sdcont
               insert_cell indices[:via], x, y 
               @kicad && via1_to_kicad_TH(1, Box.new(vs).move(x, y))
             end
