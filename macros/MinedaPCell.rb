@@ -1,7 +1,7 @@
 # coding: cp932
-# MinedaPCell v1.21, Dec. 5th, 2026 copy right S. Moriyama (Anagix Corporation)
+# MinedaPCell v1.22, Dec. 8th, 2026 copy right S. Moriyama (Anagix Corporation)
 module MinedaPCell
-  version = 1.20
+  version = 1.22
   include MinedaPCellCommonModule
   # The PCell declaration for the Mineda MOSFET
   class MinedaMOS < MinedaPCellCommon
@@ -1148,6 +1148,7 @@ end
 
   class MinedaResistorType2 < MinedaPCellCommon
     def produce_impl indices, vs, u1, cs, ol, delta, pol_enclosure = 0, params={}, text=nil
+     # [ol/ml1_cnt -><- cs -><-ml1_cnt-><-ml1-ext->...] 
      # cs: contact size, ol: POL overlap over cs
      # delta is used to adjust res end
       @kicad = ''
