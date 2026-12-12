@@ -1,8 +1,8 @@
 # coding: utf-8
 # $priority: 1
-# Mineda Common v1.48 Dec. 8th 2026
+# Mineda Common v1.49 Dec. 9th 2026
 #   Force on-grid v0.1 July 39th 2022 copy right S. Moriyama (Anagix Corp.)
-#   LVS preprocessor(get_reference) v0.87 Sep. 26th, 2026 copyright by S. Moriyama (Anagix Corporation)
+#   LVS preprocessor(get_reference) v0.88 Dec. 9th, 2026 copyright by S. Moriyama (Anagix Corporation)
 #   * ConvertPCells and PCellDefaults moved from MinedaPCell v0.4 Nov. 22nd 2022
 #   Change PCell Defaults v0.3 Dec. 25 2025 copyright S. Moriyama
 #   ConvertLibraryCells (ConvertPCells) v0.69 Aug. 31st, 2026 copy right S. Moriyama
@@ -760,7 +760,7 @@ module MinedaCommon
     
     def gds_to_pcb(lvs_data=nil, ml1=nil, ml2=nil, rsf=1.0, pads_file=nil)
       reload_pcell
-      KiCadConverter::gds_to_pcb(lvs_data, ml1, ml2, rsf, pads_file)
+      KiCadConverter::gds_to_pcb(@source, lvs_data, ml1, ml2, rsf, pads_file)
     end
 
     def make_symlink output
@@ -1880,6 +1880,7 @@ class MinedaLVS
   include RBA # unless $0 == __FILE__
   require 'fileutils'
   require 'yaml'
+  require 'json'
   def get_params netlist
     p = {}
     File.open(netlist, 'r:Windows-1252').read.encode('UTF-8', invalid: :replace).each_line{|l|
@@ -1984,10 +1985,10 @@ class MinedaLVS
 
       ##-- flatten all circuits except top-cell
       if settings[:uniquify_subckt_param]
-        netlist_org=netlist
+        netlist_org = netlist
         
         #-- copy netlist --> netlist_org
-        netlist_bak=File.join('lvs_work', File.basename(netlist)+"_bak")  
+        netlist_bak = File.join('lvs_work', File.basename(netlist)+"_bak")  
         File.write(netlist_bak, File.read(netlist_org))
 
         #-- flatten(netlist) --> netlist_flatten
@@ -2027,6 +2028,7 @@ class MinedaLVS
       prev_line = ''
       comment_subckt = inside_subckt = false
       subckt_params = []
+      subckt_pins = {}
       lines.each_line{|l|
         l.gsub! 00.chr, ''
         l.tr! "@%-", "$$_"
@@ -2055,8 +2057,9 @@ class MinedaLVS
           inside_subckt = false
           desc << '***' if comment_subckt
           comment_subckt = false
-        elsif l=~/^\.subckt *(\S+)/
+        elsif l=~/^\.subckt *(\S+)(.*$)/
           subckt_name = $1
+          subckt_pins[subckt_name] = $2 ? $2.split : []
           inside_subckt = true
           subckt_params = l.scan /(\S+)=(\S+)/
           #unless settings[:do_not_expand_sub_params] == cv.technology
@@ -2193,6 +2196,10 @@ class MinedaLVS
           f.puts 'end'
         }
       end
+      File.open("lvs_work/#{target}.pins.txt", 'w'){|f|
+        f.puts subckt_pins.to_json
+      }
+      puts "subckt_pins saved in 'lvs_work/#{target}.pins.txt'"
       settings_file = "lvs_work/#{target}_lvs_settings.rb"
       if version = settings[:version]
         if File.exist?(settings_file) && File.exist?(stamp_file = 'lvs_work/get_reference_version.txt')
@@ -2386,6 +2393,7 @@ class MinedaAutoPlace
     @wmax = opts[:wmax] || 200
     @force = opts[:force] || {}
     @params = opts[:params] || {}
+    @subckt_pins = {}
   end
   def library_cell name, libname, layout
     if cell = layout.cell(name)
@@ -2464,6 +2472,10 @@ class MinedaAutoPlace
 
       elements = []
       eescm[1..-1].each { |blk|
+        if blk[0] == :lib_symbols
+          get_symbol_pins blk
+          next
+        end
         next unless blk.is_a?(Array) && blk[0] == :symbol
         @component = { :type => 'Lib' }
         inst = {}
@@ -2529,10 +2541,51 @@ class MinedaAutoPlace
                      l, w, m ? m.to_i : 1, @component[:x], @component[:y],
                     @component[:rotation], xmax, ymax, inst['Sim.Pins']]
       }
+      if File.extname(file).downcase == '.kicad_sch'
+        #pins_file = file.sub('.kicad_sch', '_pins.JSON')
+        pins_file = file.sub(File.basename(file), 'TOP_pins.JSON')
+        File.open(pins_file, 'w'){|f|
+          f.puts @subckt_pins.to_json
+        } 
+        puts "#{pins_file} saved"
+      end     
       elements
     else
       raise 'autoplace now supports LTspice/EEschema schematic only'
     end
+  end
+  
+  def get_symbol_pins blk
+    symbol = {}
+    pins = []
+    blk[1..-1].each { |sym| 
+      if sym[0] == :symbol
+        sym[1] =~ /(\S+):(\S+)/
+        symbol['lib'] = $1
+        symbol['name'] = $2
+        sym[2..-1].each{|prop|
+          case prop[0]
+          when :property
+            symbol[prop[1]] = prop[2]
+          when :symbol
+            puts "#{prop[1]} == #{symbol['name']}_0_1"
+            if prop[1] == symbol['name'] + '_1_1'
+              prop[2..-1].each{|pin|
+                case pin[0]
+                when :pin
+                  pin_name = pin[5][1]
+                  x = pin[3][1]
+                  y = pin[3][2]
+                  pin_number = pin[6][1].to_i - 1
+                  pins[pin_number] = [pin_name, x, y]
+                end
+              }
+            end
+          end
+        }
+        @subckt_pins[symbol['name']] = pins 
+      end
+    }
   end
   
   def autoplace
