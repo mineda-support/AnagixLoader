@@ -7,18 +7,21 @@ module KiCadConverter
     #include MinedaCommon
     #include MinedaPCellCommonModule
     require 'securerandom'
+    require 'json'
     
     TARGET_CENTER_X = 150.0  # A4枠(297x210)のほぼ中央
     TARGET_CENTER_Y = 100.0  # A4枠(297x210)のほぼ中央
     SCALE = 1 # 200.0 
     
-    def initialize layout, pretty_dir, pretty_lib, layers, lvs_data, ml1, ml2, rsf=1.0, pads_file=nil
+    def initialize source, layout, pretty_dir, pretty_lib, layers, lvs_data, ml1, ml2, rsf=1.0, pads_file=nil
       @layout = layout
       @pretty_dir = pretty_dir
       @pretty_lib = pretty_lib
       @layers = layers
       @offset_x = 0.0
       @offset_y = 0.0
+      @subckt_pin_positions = {}
+      
       if @lvs_data = lvs_data
         cross_ref = lvs_data.xref
         netlist = @lvs_data.netlist
@@ -38,6 +41,32 @@ module KiCadConverter
             @sch_to_dev_map[circuit.name][name_ref] = center 
           end
         end
+        pins_file_name = File.basename(source.path).sub(File.extname(source.path), '.pins.txt')
+        pins_file=File.join(pretty_dir, 'lvs_work', pins_file_name)
+        puts "pins_file: #{pins_file}"
+        if File.exist?(pins_file)
+          @subckt_pins = JSON.load File.read(pins_file)
+          puts "=> @subckt_pins = #{@subckt_pins.inspect}"
+        end        
+      else
+=begin
+        #pins_file_name = source.name + '_pins.JSON'
+        pins_file_name = 'TOP_pins.JSON'
+        pins_file = File.join(File.dirname(pretty_dir), pins_file_name)  
+        # totally useless to receive pins_file generated from schematic      
+        if File.exist?(pins_file)
+          sp = JSON.load File.read(pins_file)
+          @subckt_pins = {}
+          sp.each_pair{|s, p|
+            p.each{|a|
+              @subckt_pins[s] ||= []
+              @subckt_pins[s] << a[0]
+              @subckt_pin_positions[s] ||= []
+              @subckt_pin_positions[s] << a
+            }
+          }
+        end
+=end
       end
       @ml1 = ml1
       @ml2 = ml2
@@ -218,7 +247,7 @@ module KiCadConverter
             point = trans*Point.new(pos_x, pos_y)
           end
           if net_name = @lvs_data.probe_net(@ml1.data, point)
-            line.sub! /\)\) *$/, ") (net \"#{net_name}\"))"
+            #line.sub! /\)\) *$/, ") (net \"#{net_name}\"))" # this does not work with Autoplace
             puts line
             puts "#{point} => #{net_name}"
           else
@@ -572,8 +601,8 @@ EOF
                   warn "未知の変換指示です: #{rot}"
                   0
                 end
-        puts "set kicad_elements[#{name}] for #{kicad_cell_name}"
-        kicad_elements[name] = [(inst.trans.disp.x*@layout.dbu).round(6), (-(inst.trans.disp.y)*@layout.dbu).round(6), 
+        puts "set kicad_elements[inst.property('name') || name}] for #{kicad_cell_name}"
+        kicad_elements[inst.property('name') || name] = [(inst.trans.disp.x*@layout.dbu).round(6), (-(inst.trans.disp.y)*@layout.dbu).round(6), 
                                 kicad_cell_name, angle]
       }
       # kicad_elements
@@ -876,23 +905,34 @@ EOF
     
     def generate_cell_footprint cell
       @kicad = ''
-      pins = extract_cell_pins cell
-      if pins.size == 0
-        puts "#{cell.name} footprint is not generated"
-        return nil
-      end
-      pins.each_with_index{|p, i|
-        name, x, y, w = p
-        if @kicad
-          # CNTボックスの右端（x + w/2）から少し右へオフセットし、左揃え（justify left）で重なりを防止
-          label_x_dbu = x + w * 0.75
-          label_x_mm  = label_x_dbu * @layout.dbu
-          label_y_mm  = y * @layout.dbu
-          @kicad << "  (fp_text user \"#{name}\" (at #{label_x_mm} #{label_y_mm} 0) (layer 'F.SilkS')\n"
-          @kicad << "    (effects (font (size 1.0 1.0) (thickness 0.2)) (justify left)))\n"
-          @kicad << generate_box(name, Box.new(x - w/2, -(y - w/2), x + w/2, -(y + w/2)), 'F.Fab')
+      if pins = @subckt_pin_positions[cell.name]
+        pins.each_with_index{|p, i|
+          name, x, y, w = p
+          if @kicad 
+            pad_num = @subckt_pins[cell.name].index(name) + 1
+            wid = 1
+            @kicad << "  (pad \"#{pad_num}\" thru_hole circle (at #{x} #{y}) (size #{wid} #{wid}) (drill #{wid/2}) (layers \"F.Cu\" \"B.Cu\" \"F.Mask\" \"B.Mask\"))\n"
+          end
+        }
+      else
+        pins = extract_cell_pins(cell)
+        if pins.size == 0
+          puts "#{cell.name} footprint is not generated"
+          return nil
         end
-      }
+        pins.each_with_index{|p, i|
+          name, x, y, w = p
+          if @kicad
+            # CNTボックスの右端（x + w/2）から少し右へオフセットし、左揃え（justify left）で重なりを防止
+            label_x_dbu = x + w * 0.75
+            label_x_mm  = label_x_dbu * @layout.dbu
+            label_y_mm  = y * @layout.dbu
+            pad_num = @subckt_pins[cell.name].index(name) + 1
+            wid = w*@layout.dbu
+            @kicad << "  (pad \"#{pad_num}\" thru_hole circle (at #{x*@layout.dbu} #{y*@layout.dbu}) (size #{wid} #{wid}) (drill #{wid/2}) (layers \"F.Cu\" \"B.Cu\" \"F.Mask\" \"B.Mask\"))\n"
+          end
+        }
+      end
       @kicad &&  @kicad << generate_box(cell.name, cell.bbox, 'B.SilkS')
       footprint_name = cell.name
       s_expr =  "(footprint \"#{footprint_name}\"\n"
@@ -1515,7 +1555,7 @@ EOF
         box = [cx - w/2, cy - w/2, cx + w/2, cy + w/2]
         net_name = get_ext_net(box, ext_cell_pins) || net[1]
         pad_num = pad_number[net_name]
-        g_n += "  (pad \"#{pad_num}\" thru_hole circle (at #{cx} #{cy}) (size #{w} #{w}) (drill #{drill_node[1]}) (layers \"*.Cu\" \"*.Mask\"))\n"
+        g_n += "  (pad \"#{pad_num}\" thru_hole circle (at #{cx} #{cy}) (size #{w} #{w}) (drill #{drill_node[1]}) (layers \"F.Cu\" \"B.Cu\" \"F.Mask\" \"B.Mask\"))\n"
       else
         box = [cx - w/2, cy - h/2, cx + w/2, cy + h/2]
         net_name = get_ext_net(box, ext_cell_pins) || net[1]
@@ -1531,7 +1571,7 @@ EOF
   end
   end
 
-  def self::gds_to_pcb(lvs_data=nil, ml1=nil, ml2=nil, rsf=1.0, pads_file=nil)
+  def self::gds_to_pcb(source, lvs_data=nil, ml1=nil, ml2=nil, rsf=1.0, pads_file=nil)
     include RBA
     include MinedaPCellCommonModule
     mw = Application.instance.main_window
@@ -1584,7 +1624,7 @@ EOF
     end
     pcell_lib = ('PCells_' + view.active_cellview.technology).sub('PCells_OpenRule1um', 'PCells')
     #library = Library.library_by_name(pcell_lib) || raise("Library '#{pcell_lib}' not found")
-    kc = KiCadGenerator.new layout, pretty_dir, pretty_lib, layers, lvs_data, ml1, ml2, rsf, pads_file
+    kc = KiCadGenerator.new source||top_cell, layout, pretty_dir, pretty_lib, layers, lvs_data, ml1, ml2, rsf, pads_file
 
     #pads_file = File.join(File.dirname(filename), File.basename(filename).sub(File.extname(filename), '') + '_pads.yaml')
     kicad_elements, segments = kc.convert_cell_to_kicad_footprint top_cell, Trans::R0
