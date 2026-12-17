@@ -904,6 +904,9 @@ EOF
     end    
     
     def generate_cell_footprint cell
+      footprint_name = cell.name
+      kicad_mod_path = File.join(@pretty_dir, "#{footprint_name}.kicad_mod")
+      return  footprint_name if File.exist?(kicad_mod_path)
       @kicad = ''
       if pins = @subckt_pin_positions[cell.name]
         pins.each_with_index{|p, i|
@@ -927,14 +930,13 @@ EOF
             label_x_dbu = x + w * 0.75
             label_x_mm  = label_x_dbu * @layout.dbu
             label_y_mm  = y * @layout.dbu
-            pad_num = @subckt_pins[cell.name].index(name) + 1
+            pad_num = @subckt_pins ? @subckt_pins[cell.name].index(name) + 1 : nil
             wid = w*@layout.dbu
             @kicad << "  (pad \"#{pad_num}\" thru_hole circle (at #{x*@layout.dbu} #{y*@layout.dbu}) (size #{wid} #{wid}) (drill #{wid/2}) (layers \"F.Cu\" \"B.Cu\" \"F.Mask\" \"B.Mask\"))\n"
           end
         }
       end
       @kicad &&  @kicad << generate_box(cell.name, cell.bbox, 'B.SilkS')
-      footprint_name = cell.name
       s_expr =  "(footprint \"#{footprint_name}\"\n"
       s_expr += "  (version 20240101)\n"
       s_expr += "  (generator \"KLayout_Ruby_Script\")\n"
@@ -944,7 +946,6 @@ EOF
       s_expr += "  (fp_text reference \"REF**\" (at 2.5 -2) (layer \"F.Fab\") (effects (font (size 2.5 2.5) (thickness 0.15))))\n"
       s_expr += "  (fp_text value \"#{footprint_name}\" (at 2.5 -10) (layer \"F.SilkS\") (effects (font (size 2.5 2.5) (thickness 0.15))))\n"
       s_expr += "#{@kicad})\n"
-      kicad_mod_path = File.join(@pretty_dir, "#{footprint_name}.kicad_mod")
       File.open(kicad_mod_path, 'w'){|f| f.puts s_expr}
       puts "#{kicad_mod_path} created"
       footprint_name
