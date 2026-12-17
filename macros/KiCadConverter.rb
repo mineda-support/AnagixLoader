@@ -649,24 +649,32 @@ EOF
       end
     end
 
-    def get_cell_pins_from_reference_terminals(cell, power_high: %w[VDD VCC VDDA VDDIO VPWR], power_low: %w[VSS GND DGND AGND VGND])
+def get_cell_pins_from_reference_terminals(cell, power_high: %w[VDD VCC VDDA VDDIO VPWR], power_low: %w[VSS GND DGND AGND VGND])
       layout = cell.layout
 
-      # レイヤインデックス取得
-      l_cnt   = @layers['CNT']    # CNT
-      l_parea = @layers['Parea']  # Parea (低電位側レール候補)
-      l_narea = @layers['Narea']  # Narea (高電位側レール候補)
+      find_layer_idx = lambda do |candidates|
+        candidates.each do |name|
+          return @layers[name] if @layers.key?(name) && @layers[name]
+        end
+        matched_key = @layers.keys.find { |k| candidates.any? { |c| k.to_s.casecmp(c).zero? } }
+        matched_key ? @layers[matched_key] : nil
+      end
 
-      # 電源ピン名の正規表現（大文字小文字不問、完全一致）
+      l_cnt   = find_layer_idx.call(%w[CNT])
+      l_parea = find_layer_idx.call(%w[Parea])
+      l_narea = find_layer_idx.call(%w[Narea])
+      l_via   = find_layer_idx.call(%w[Via VIA VIA1 VIA2 V1 V2])
+
       high_power_re = /\A(#{power_high.map { |s| Regexp.escape(s) }.join('|')})\z/i
       low_power_re  = /\A(#{power_low.map  { |s| Regexp.escape(s) }.join('|')})\z/i
       power_pin_re  = Regexp.union(high_power_re, low_power_re)
+      output_pin_pattern = /\A(YB|Y|QB|Q|OUT)\z/i
 
-      # DeepShapeStore を使って階層保持（Deep）Region を作成
       dss       = RBA::DeepShapeStore.new
-      cnt_all   = RBA::Region.new(cell.begin_shapes_rec(l_cnt), dss)
-      parea_all = RBA::Region.new(cell.begin_shapes_rec(l_parea), dss)
-      narea_all = RBA::Region.new(cell.begin_shapes_rec(l_narea), dss)
+      cnt_all   = l_cnt   ? RBA::Region.new(cell.begin_shapes_rec(l_cnt), dss)   : RBA::Region.new
+      parea_all = l_parea ? RBA::Region.new(cell.begin_shapes_rec(l_parea), dss) : RBA::Region.new
+      narea_all = l_narea ? RBA::Region.new(cell.begin_shapes_rec(l_narea), dss) : RBA::Region.new
+      via_all   = l_via   ? RBA::Region.new(cell.begin_shapes_rec(l_via), dss)   : RBA::Region.new
 
       high_cnt_candidates = cnt_all.inside(narea_all)
       low_cnt_candidates  = cnt_all.inside(parea_all)
@@ -678,7 +686,6 @@ EOF
       used_coords = {}
       input_stack_index = 0
 
-      # cell 名に一致する circuit_pair を探す
       target_names = [cell.name, cell.name.upcase, cell.name.downcase, ".#{cell.name}", ".#{cell.name.upcase}"].uniq
       cp = nil
       @lvs_data.xref.each_circuit_pair do |c|
@@ -696,14 +703,6 @@ EOF
         return ext_cell_pins
       end
 
-      # 参照回路の外部ピン名一覧を取得
-      ref_pin_names = {}
-      if cp.second && cp.second.respond_to?(:each_pin)
-        cp.second.each_pin do |pin|
-          ref_pin_names[pin.expanded_name] = true if pin.respond_to?(:expanded_name)
-        end
-      end
-
       net_pairs = []
       @lvs_data.xref.each_net_pair(cp) do |np|
         next unless np.status.to_s == "Match"
@@ -711,28 +710,26 @@ EOF
         net_pairs << np
       end
 
-      output_pin_pattern = /^(YB|Y|QB|Q|OUT)$/i
-
-      # 処理順: 1) 電源系（VDD/VCC/VSS/GND等） 2) 入力ピン（アルファベット順） 3) 出力ピン
+      # 処理順: 1) 電源系 2) 入力ピン（アルファベット順） 3) 出力ピン
       net_pairs.sort_by! do |np|
         name = np.second.expanded_name.to_s
         case name
-        when power_pin_re       then [0, name]
-        when output_pin_pattern then [2, name]
-        else                         [1, name]
+        when power_pin_re       then [0, name.upcase]
+        when output_pin_pattern then [2, name.upcase]
+        else                         [1, name.upcase]
         end
       end
 
       net_pairs.each do |np|
         layout_net = np.first
         ref_name   = np.second.expanded_name.to_s
-        next if placed[ref_name]
+        next if ref_name.empty? || placed[ref_name.upcase]
 
-        if ref_name =~ /^(N\d+|NET\d+)$/i
-          next
-        elsif !ref_pin_names.empty? && !ref_pin_names[ref_name] && ref_name !~ output_pin_pattern
-          next
-        end
+        is_power  = (ref_name =~ power_pin_re)
+        is_output = (ref_name =~ output_pin_pattern)
+
+        # 自動生成内部ネット名（N123 / NET123 / $1 等）のみ除外
+        next if !is_power && !is_output && ref_name =~ /\A(N\d+|NET\d+|\$\d+)\z/i
 
         term_centers = []
         term_reg = RBA::Region.new
@@ -753,16 +750,28 @@ EOF
           end
         end
 
-        direct_reg = @lvs_data.shapes_of_net(layout_net, cnt_all)
-        net_cnt_reg = direct_reg
+        direct_cnt = @lvs_data.shapes_of_net(layout_net, cnt_all)
+        direct_via = via_all.is_empty? ? RBA::Region.new : @lvs_data.shapes_of_net(layout_net, via_all)
+
+        net_cnt_reg = if is_output && !direct_via.is_empty?
+                        direct_via
+                      else
+                        direct_cnt
+                      end
 
         if net_cnt_reg.is_empty? && !term_reg.is_empty?
-          base_pool = case ref_name
-                      when high_power_re then high_cnt_candidates
-                      when low_power_re  then low_cnt_candidates
-                      else signal_cnt_all
-                      end
-          net_cnt_reg = base_pool.interacting(term_reg.sized(2200))
+          if is_output && !via_all.is_empty?
+            near_via = via_all.interacting(term_reg.sized(4000))
+            net_cnt_reg = near_via unless near_via.is_empty?
+          end
+          if net_cnt_reg.is_empty?
+            base_pool = case ref_name
+                        when high_power_re then high_cnt_candidates
+                        when low_power_re  then low_cnt_candidates
+                        else signal_cnt_all
+                        end
+            net_cnt_reg = base_pool.interacting(term_reg.sized(2200))
+          end
         end
 
         target_cnt_region = case ref_name
@@ -772,6 +781,14 @@ EOF
                             when low_power_re
                               reg = net_cnt_reg & low_cnt_candidates
                               reg.is_empty? ? low_cnt_candidates : reg
+                            when output_pin_pattern
+                              if !net_cnt_reg.is_empty?
+                                net_cnt_reg
+                              elsif !via_all.is_empty?
+                                via_all
+                              else
+                                signal_cnt_all
+                              end
                             else
                               reg = net_cnt_reg - rail_cnt_all
                               reg.is_empty? ? signal_cnt_all : reg
@@ -803,21 +820,27 @@ EOF
           pin_x = center.x
           pin_y = -center.y
 
-          if ref_name !~ power_pin_re && ref_name !~ output_pin_pattern
+          if !is_power && !is_output
             if fallback_used || used_coords[[pin_x, pin_y]]
               pin_y = pin_y - (input_stack_index * 1800)
               input_stack_index += 1
             end
-          elsif fallback_used && ref_name =~ output_pin_pattern
-            pin_x += 2500
           end
 
-          puts "#{ref_name} found! CNT box at @[#{pin_x}, #{pin_y}] (#{box.width}x#{box.height})"
+          puts "#{ref_name} found! box at @[#{pin_x}, #{pin_y}] (#{box.width}x#{box.height})"
           ext_cell_pins << [ref_name, pin_x, pin_y, box.width]
-          placed[ref_name] = true
+          placed[ref_name.upcase] = true
+          used_coords[[pin_x, pin_y]] = true
+        elsif !term_centers.empty?
+          tx, ty = term_centers.first
+          pin_x = tx
+          pin_y = -ty
+          puts "#{ref_name} found from terminal! @[#{pin_x}, #{pin_y}]"
+          ext_cell_pins << [ref_name, pin_x, pin_y, 1000]
+          placed[ref_name.upcase] = true
           used_coords[[pin_x, pin_y]] = true
         else
-          puts "WARN: No CNT found for #{ref_name}"
+          puts "WARN: No CNT/VIA found for #{ref_name}"
         end
       end
 
@@ -1054,29 +1077,32 @@ EOF
       segments
     end
     
-    # Polygon 内の安全なプローブ点を取得する関数
+# Polygon 内の安全なプローブ点を取得する関数
     def get_probe_point_for_polygon(poly)
       return nil if poly.nil? || poly.num_points == 0
 
       margin = 5 # ズラす距離 (DBU単位)
-      n = poly.num_points
+      pts = []
+      poly.each_point_hull { |pt| pts << pt }
+      n = pts.size
+      return nil if n == 0
 
       # 1. 各頂点において「内角の二等分線方向」へずらして inside? 判定
       (0...n).each do |i|
-        p_prev = poly.point((i - 1) % n)
-        p_curr = poly.point(i)
-        p_next = poly.point((i + 1) % n)
+        p_prev = pts[(i - 1) % n]
+        p_curr = pts[i]
+        p_next = pts[(i + 1) % n]
 
         # 隣り合う2辺の単位ベクトルを計算
         v1_x = p_curr.x - p_prev.x
         v1_y = p_curr.y - p_prev.y
         len1 = Math.hypot(v1_x, v1_y)
+        next if len1 == 0
 
         v2_x = p_next.x - p_curr.x
         v2_y = p_next.y - p_curr.y
         len2 = Math.hypot(v2_x, v2_y)
-
-        next if len1 == 0 || len2 == 0
+        next if len2 == 0
 
         # 頂点から内側に向かう方向ベクトル（辺の垂線方向の合成）
         # 反時計回り(CCW)のポリゴンを前提とした内向き法線ベクトル
@@ -1095,11 +1121,11 @@ EOF
       end
 
       # 2. 上記で全滅した場合（特殊形状）、最初の頂点から 8 方向へ順にスキャン
-      v0 = poly.point(0)
+      v0 = pts[0]
       offsets = [
-        [margin, margin],   [-margin, margin], 
+        [margin, margin],   [-margin, margin],
         [margin, -margin],  [-margin, -margin],
-        [margin, 0],        [-margin, 0], 
+        [margin, 0],        [-margin, 0],
         [0, margin],        [0, -margin]
       ]
 
