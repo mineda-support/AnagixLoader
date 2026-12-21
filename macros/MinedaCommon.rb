@@ -758,9 +758,9 @@ module MinedaCommon
       end
     end
     
-    def gds_to_pcb(lvs_data=nil, ml1=nil, ml2=nil, rsf=1.0, pads_file=nil)
+    def gds_to_pcb(lvs_data=nil, ml1=nil, ml2=nil, rsf=1.0, pads_file=nil, recreate_footprint=false)
       reload_pcell
-      KiCadConverter::gds_to_pcb(@source, lvs_data, ml1, ml2, rsf, pads_file)
+      KiCadConverter::gds_to_pcb(@source, lvs_data, ml1, ml2, rsf, pads_file, recreate_footprint)
     end
 
     def make_symlink output
@@ -2053,11 +2053,11 @@ class MinedaLVS
         # elsif l =~ /^ *\.inc/ || l =~ /^ *([iI]|[vV])/
         #   l.sub! /^/, '*'
         #  els
-        if l =~ /^\.ends/
+        if l =~ /^\.ends/ || l =~ /^\.ENDS/
           inside_subckt = false
           desc << '***' if comment_subckt
           comment_subckt = false
-        elsif l=~/^\.subckt *(\S+)(.*$)/
+        elsif l=~/^\.subckt *(\S+)(.*$)/ || l=~/^\.SUBCKT *(\S+)(.*$)/
           subckt_name = $1
           subckt_pins[subckt_name] = $2 ? $2.split : []
           inside_subckt = true
