@@ -499,7 +499,7 @@ EOF
       nil
     end  
     
-    def convert_cell_to_kicad_footprint cell, trans = Trans::R0, l
+    def convert_cell_to_kicad_footprint cell, trans = Trans::R0, recreate_footprint = false
       pcb_file = File.join(@pretty_dir, cell.name + '.kicad_pcb')
       pads_file = File.join(@pretty_dir, cell.name + '.yaml')
       kicad_elements = {}
@@ -531,7 +531,7 @@ EOF
             }
             kicad_cell_name << "_#{options}" if options.length >= 7
           else # static cell like one in standard cell library
-            kicad_cell_name = generate_cell_footprint(inst.cell)
+            kicad_cell_name = generate_cell_footprint(inst.cell, recreate_footprint)
             #generate_mirrorY_footprint kicad_cell_name
             next if kicad_cell_name.nil?
           end 
@@ -542,7 +542,7 @@ EOF
           kicad_cell_name = inst.cell.name
           if refs[kicad_cell_name].nil?
             pcb_file2 = File.join(@pretty_dir, kicad_cell_name + '.kicad_pcb')
-            refs[kicad_cell_name] = convert_cell_to_kicad_footprint inst.cell, trans*inst.trans
+            refs[kicad_cell_name] = convert_cell_to_kicad_footprint inst.cell, trans*inst.trans, recreate_footprint
             if kicad_cell_name[-3..-1] != '_MY' && File.exist?(pcb_file2)      
               pins = inst.property('pins') || inst.property(3)
               ext_cell_pins = extract_cell_pins inst.cell
@@ -926,10 +926,10 @@ EOF
       segment
     end    
     
-    def generate_cell_footprint cell
+    def generate_cell_footprint cell, recreate_footprint=false
       footprint_name = cell.name
       kicad_mod_path = File.join(@pretty_dir, "#{footprint_name}.kicad_mod")
-      return  footprint_name if File.exist?(kicad_mod_path)
+      return  footprint_name if recreate_footprint==false && File.exist?(kicad_mod_path)
       @kicad = ''
       if pins = @subckt_pin_positions[cell.name]
         pins.each_with_index{|p, i|
@@ -953,7 +953,7 @@ EOF
             label_x_dbu = x + w * 0.75
             label_x_mm  = label_x_dbu * @layout.dbu
             label_y_mm  = y * @layout.dbu
-            pad_num = @subckt_pins ? @subckt_pins[cell.name].index(name) + 1 : nil
+            pad_num = @subckt_pins ? (@subckt_pins[cell.name]||@subckt_pins[cell.name.upcase]).index(name) + 1 : nil
             wid = w*@layout.dbu
             @kicad << "  (pad \"#{pad_num}\" thru_hole circle (at #{x*@layout.dbu} #{y*@layout.dbu}) (size #{wid} #{wid}) (drill #{wid/2}) (layers \"F.Cu\" \"B.Cu\" \"F.Mask\" \"B.Mask\"))\n"
           end
@@ -1598,7 +1598,7 @@ EOF
   end
   end
 
-  def self::gds_to_pcb(source, lvs_data=nil, ml1=nil, ml2=nil, rsf=1.0, pads_file=nil)
+  def self::gds_to_pcb(source, lvs_data=nil, ml1=nil, ml2=nil, rsf=1.0, pads_file=nil, recreate_footprint=false)
     include RBA
     include MinedaPCellCommonModule
     mw = Application.instance.main_window
@@ -1654,8 +1654,8 @@ EOF
     kc = KiCadGenerator.new source||top_cell, layout, pretty_dir, pretty_lib, layers, lvs_data, ml1, ml2, rsf, pads_file
 
     #pads_file = File.join(File.dirname(filename), File.basename(filename).sub(File.extname(filename), '') + '_pads.yaml')
-    kicad_elements, segments = kc.convert_cell_to_kicad_footprint top_cell, Trans::R0
-    #Dir.chdir(pretty_dir){
+    kicad_elements, segments = kc.convert_cell_to_kicad_footprint top_cell, Trans::R0, recreate_footprint
+   #Dir.chdir(pretty_dir){
     #  kc.generate_mirrorY_footprints
     #}
   end  
