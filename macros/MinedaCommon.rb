@@ -1,6 +1,6 @@
 # coding: utf-8
 # $priority: 1
-# Mineda Common v1.491 Dec. 23rd 2026
+# Mineda Common v1.492 Dec. 25th 2026
 #   Force on-grid v0.1 July 39th 2022 copy right S. Moriyama (Anagix Corp.)
 #   LVS preprocessor(get_reference) v0.88 Dec. 9th, 2026 copyright by S. Moriyama (Anagix Corporation)
 #   * ConvertPCells and PCellDefaults moved from MinedaPCell v0.4 Nov. 22nd 2022
@@ -9,7 +9,7 @@
 #   PCellTest v0.2 August 22nd 2022 S. Moriyama
 #   DRC_helper::find_cells_to_exclude v0.1 Sep 23rd 2022 S. Moriyama
 #   MinedaInput v0.51 Aug. 31st, 2026 S. Moriyama
-#   MinedaPCellCommon v0.44 Dec. 23rd, 2026 S. Moriyama
+#   MinedaPCellCommon v0.45 Dec. 25th, 2026 S. Moriyama
 #   Create Backannotation data v0.171 May 14th 2023 S. Moriyama
 #   MinedaAutoplace v0.49 Dec. 4th 2026 S. Moriyama
 #   ChangePCellParameters v0.1 July 29th 2023 S. Moriyama
@@ -434,7 +434,7 @@ module MinedaPCellCommonModule
       unless square_size == nil || square_size == 0
         n = ((x2 - x1 - margin_xl - margin_xr)/square_size).to_i
         # xoffset = (margin_xl == margin_xr) ? (x2 - x1 - n * square_size)/2 : (square_size/2 + margin_xl)
-        if n == 0 || margin_xl != margin_xr
+        if n == 0 # 2026/12/25 fixed
           puts "WARNING: fill_area behavior changed since 2026/12/8 when n = 0"
           xoffset = (x2-x1-square_size)/2
         else
@@ -442,7 +442,7 @@ module MinedaPCellCommonModule
         end
         m = ((y2 - y1 - margin_yu - margin_yl)/square_size).to_i
         #yoffset = (margin_yl == margin_yu) ? (y2 - y1 - m * square_size)/2 : (square_size/2 + margin_yl)
-        if m == 0 || margin_yl != margin_yu
+        if m == 0 # 2026/12/25 fixed
           puts "WARNING: fill_area behavior changed since 2026/12/23 when m = 0"
           yoffset = (y2-y1-square_size)/2
         else
