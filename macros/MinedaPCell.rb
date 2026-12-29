@@ -1,7 +1,7 @@
 # coding: cp932
-# MinedaPCell v1.22, Dec. 8th, 2026 copy right S. Moriyama (Anagix Corporation)
+# MinedaPCell v1.23, Dec. 29th, 2026 copy right S. Moriyama (Anagix Corporation)
 module MinedaPCell
-  version = 1.22
+  version = 1.23
   include MinedaPCellCommonModule
   # The PCell declaration for the Mineda MOSFET
   class MinedaMOS < MinedaPCellCommon
@@ -723,11 +723,12 @@ module MinedaPCell
         if defined?(left_tap) && left_tap
           delta = (y2 - y1 - gw)/2
           x1 = x1 - vs
-          fill_area([x1-vs+u1/10, y1+delta, x1+u1/10, y2-delta], vs, indices[:m1]){|x, y|
-            insert_cell indices[:dcont], x, y
+          #fill_area([x1-vs+0.04*u1, y1+delta, x1, y2-delta], vs, indices[:m1]){|x, y|
+          fill_area([x1-vs+0.3*u1, y1+delta, x1+0.26**u1, y2-delta], vs, indices[:m1]){|x, y|
+            insert_cell indices[:dcont_tap]||indices[:dcont], x, y
           }
           tap_encl = params[:tap_encl] || (u1/5+u1/10)/2
-          create_box indices[:narea], x1-vs+u1/10-tap_encl, y1+delta-tap_encl, x1+u1/10+tap_encl, y2-delta+tap_encl
+          create_box indices[:narea], x1-vs-tap_encl+0.15*u1, y1+delta-tap_encl+0.05*u1, x1+tap_encl+0.15*u1, y2-delta+tap_encl-0.05*u1
           x1 = x1 + u1 - u1/20
         end         
  
@@ -742,7 +743,7 @@ module MinedaPCell
               create_box indices[:nwl],  x1-delta-one, y1+vs-u1/2-delta-u1-one-area_ext, [offset-gl+delta+one, x1-delta+4*one].max,
                      [y2-vs+u1/2+delta+u1+one, y1+vs-u1/2-delta-u1+4*one].max # just for tiascr130?
             else
-              create_box indices[:nwl],  x1-delta-one, y1+vs+u1-delta-one-area_ext, offset-gl+delta+one, y2-vs-u1+delta+one
+              create_box indices[:nwl],  x1-delta-one+0.05*u1, y1+vs+u1-delta-one-area_ext, offset-gl+delta+one-0.3*u1, y2-vs-u1+delta+one
             end
           else
             if n % 2 == 0
